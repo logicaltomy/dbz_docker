@@ -1,0 +1,111 @@
+# Docker Compose permite definir varios contenedores relacionados en un solo archivo.
+# En esta clase levantamos 3 servicios:
+# 1. MySQL
+# 2. ms-character
+# 3. ms-torneo
+#
+# Idea importante:
+# - el Dockerfile construye la imagen
+# - docker-compose.yml levanta y conecta contenedores usando esas imagenes
+#
+# Tambien es util distinguir:
+# - Docker Desktop = interfaz grafica local para ver imagenes y contenedores
+# - Docker Hub = registro remoto al que se suben imagenes con docker push
+# Hacer `docker compose build` NO sube nada a Docker Hub; solo construye localmente.
+services:
+  mysql-db:
+    # Imagen oficial de MySQL.
+    image: mysql:8.4
+
+    # Nombre fijo del contenedor para que sea facil identificarlo.
+    container_name: mysql-db
+    environment:
+      # Password del usuario root dentro del contenedor.
+      MYSQL_ROOT_PASSWORD: root
+
+      # Base de datos que MySQL creara al iniciar por primera vez.
+      MYSQL_DATABASE: dbz_db
+    ports:
+      # Formato: "PUERTO_HOST:PUERTO_CONTENEDOR"
+      # MySQL escucha en 3306 dentro del contenedor.
+      # Lo publicamos como 3307 en la maquina host.
+      - "3307:3306"
+    volumes:
+      # Persistencia: aunque el contenedor se elimine, los datos quedan en el volumen.
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # Verifica que MySQL realmente este listo antes de levantar dependientes.
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      # Red compartida para que los contenedores se hablen por nombre.
+      - dbz-network
+
+  ms-character:
+    # Se construye desde la carpeta del proyecto.
+    build:
+      context: ./dbz_ms_duoc
+    container_name: ms-character
+    environment:
+      # Puerto interno del microservicio.
+      SERVER_PORT: 8080
+
+      # Ojo: aqui ya no se usa localhost para MySQL.
+      # Dentro de Docker, el host correcto es el nombre del servicio: mysql-db
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql-db:3306/dbz_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+    ports:
+      # El servicio escucha en 8080 dentro del contenedor,
+      # pero se publica como 18080 en el host para evitar choques locales.
+      #
+      # Esto explica por que:
+      # - desde Postman usamos http://localhost:18080
+      # - pero entre contenedores NO usamos localhost
+      # - entre contenedores usamos el nombre del servicio y el puerto interno
+      - "18080:8080"
+    depends_on:
+      # No basta con que el contenedor exista: esperamos a que MySQL este healthy.
+      mysql-db:
+        condition: service_healthy
+    networks:
+      - dbz-network
+
+  ms-torneo:
+    # Tambien se construye desde su propio proyecto.
+    build:
+      context: ./ms_torneo
+    container_name: ms-torneo
+    environment:
+      SERVER_PORT: 8081
+
+      # Aqui esta el punto clave de microservicios en Docker:
+      # Feign no debe apuntar a localhost, sino al nombre del servicio.
+      #
+      # Dentro de la red interna de Docker, cada contenedor tiene su propia IP,
+      # pero no conviene depender de esa IP porque puede cambiar.
+      # Por eso se usa el nombre del servicio: ms-character
+      CHARACTER_SERVICE_URL: http://ms-character:8080
+    ports:
+      # Puerto publicado para probar desde Postman en la maquina host.
+      # Entonces:
+      # - Postman -> localhost:18081
+      # - ms-torneo -> ms-character:8080
+      - "18081:8081"
+    depends_on:
+      # Este depends_on solo asegura orden de arranque basico.
+      - ms-character
+    networks:
+      - dbz-network
+
+volumes:
+  # Volumen nombrado para persistir datos de MySQL.
+  mysql-data:
+
+networks:
+  # Red privada compartida por los 3 contenedores.
+  # Docker crea esta red virtual para que los contenedores se encuentren por nombre.
+  dbz-network:
